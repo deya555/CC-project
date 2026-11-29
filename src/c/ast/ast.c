@@ -1,119 +1,143 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
 #include "ast.h"
 
-static char *copy_string(const char *text)
+static const char *NODE_NAMES[] = {
+    "ProgramNode", "FunctionNode", "ParamNode", "BlockNode", "DeclarationNode",
+    "VariableNode", "ArrayNode", "InitListNode", "TypeNode", "ExprStatementNode",
+    "PrintNode", "IfNode", "WhileNode", "DoWhileNode", "ForNode", "SwitchNode",
+    "CaseNode", "DefaultNode", "BreakNode", "ContinueNode", "ReturnNode", "EmptyNode",
+    "IntNode", "FloatNode", "StringNode", "IdentifierNode", "ArrayAccessNode",
+    "CallNode", "UnaryOpNode", "BinaryOpNode", "AssignNode", "CastNode"
+};
+
+const char *type_name(DataType t)
 {
-    if (text == NULL)
-        return NULL;
-
-    char *copy = malloc(strlen(text) + 1);
-
-    if (copy != NULL)
-        strcpy(copy, text);
-
-    return copy;
+    switch (t) {
+        case TY_INT:   return "int";
+        case TY_FLOAT: return "float";
+        case TY_BOOL:  return "bool";
+        case TY_CHAR:  return "char";
+        case TY_VOID:  return "void";
+        default:       return "error";
+    }
 }
 
-ASTNode *ast_create(ASTNodeType type, const char *value)
+static void *xalloc(size_t n)
 {
-    ASTNode *node = malloc(sizeof(ASTNode));
-
-    if (node == NULL)
-    {
-        fprintf(stderr, "Error: AST memory allocation failed.\n");
+    void *p = calloc(1, n);
+    if (p == NULL) {
+        fprintf(stderr, "Out of memory\n");
         exit(EXIT_FAILURE);
     }
+    return p;
+}
 
-    node->type = type;
-    node->value = copy_string(value);
-    node->child = NULL;
-    node->next = NULL;
+char *ast_copy_string(const char *s)
+{
+    size_t n = strlen(s) + 1;
+    char *p = xalloc(n);
+    memcpy(p, s, n);
+    return p;
+}
 
-    return node;
+ASTNode *ast_create(ASTNodeType type, const char *value, int line)
+{
+    ASTNode *n = xalloc(sizeof *n);
+    n->type = type;
+    n->value = ast_copy_string(value ? value : "");
+    n->line = line;
+    n->dtype = TY_VOID;
+    return n;
 }
 
 void ast_add_child(ASTNode *parent, ASTNode *child)
 {
     if (parent == NULL || child == NULL)
         return;
-
-    if (parent->child == NULL)
-    {
-        parent->child = child;
-        return;
+    if (parent->child_count == parent->child_capacity) {
+        int cap = parent->child_capacity ? parent->child_capacity * 2 : 4;
+        ASTNode **p = realloc(parent->children, (size_t)cap * sizeof *p);
+        if (p == NULL) {
+            fprintf(stderr, "Out of memory\n");
+            exit(EXIT_FAILURE);
+        }
+        parent->children = p;
+        parent->child_capacity = cap;
     }
-
-    ASTNode *current = parent->child;
-
-    while (current->next != NULL)
-        current = current->next;
-
-    current->next = child;
+    parent->children[parent->child_count++] = child;
 }
 
-static const char *ast_node_name(ASTNodeType type)
+static void print_escaped(const char *s)
 {
-    switch (type)
-    {
-        case AST_PROGRAM: return "PROGRAM";
-        case AST_DECLARATION: return "DECLARATION";
-        case AST_TYPE: return "TYPE";
-        case AST_VARIABLE: return "VARIABLE";
-        case AST_ASSIGNMENT: return "ASSIGNMENT";
-        case AST_IF: return "IF";
-        case AST_WHILE: return "WHILE";
-        case AST_BLOCK: return "BLOCK";
-        case AST_PRINT: return "PRINT";
-        case AST_RETURN: return "RETURN";
-        case AST_BINARY_EXPR: return "BINARY_EXPRESSION";
-        case AST_UNARY_EXPR: return "UNARY_EXPRESSION";
-        case AST_IDENTIFIER: return "IDENTIFIER";
-        case AST_INTEGER: return "INTEGER";
-        case AST_FLOAT: return "FLOAT";
-        case AST_STRING: return "STRING";
-        case AST_CHAR: return "CHAR";
-        case AST_BOOLEAN: return "BOOLEAN";
-        case AST_EXPRESSION_STATEMENT:
-            return "EXPRESSION_STATEMENT";
-        default: return "UNKNOWN";
+    for (; *s; s++) {
+        if (*s == '\n')      printf("\\n");
+        else if (*s == '\t') printf("\\t");
+        else                 putchar(*s);
     }
 }
 
-static void print_tree(ASTNode *node, int depth)
+static void print_node(const ASTNode *n, int depth)
 {
-    if (node == NULL)
-        return;
-
     for (int i = 0; i < depth; i++)
         printf("  ");
-
-    printf("%s", ast_node_name(node->type));
-
-    if (node->value != NULL)
-        printf(" : %s", node->value);
-
+    if (n->type == AST_INTEGER && n->aux) {              /* true / false */
+        printf("BoolNode (%s)\n", n->value[0] == '1' ? "true" : "false");
+        return;
+    }
+    printf("%s", NODE_NAMES[n->type]);
+    if (n->value[0] != '\0') {
+        printf(" (");
+        print_escaped(n->value);
+        printf(")");
+    }
+    if (n->dtype != TY_VOID && n->dtype != TY_ERROR && n->type != AST_TYPE)
+        printf(" : %s", type_name(n->dtype));
     printf("\n");
-
-    print_tree(node->child, depth + 1);
-    print_tree(node->next, depth);
+    for (int i = 0; i < n->child_count; i++)
+        print_node(n->children[i], depth + 1);
 }
 
-void ast_print(ASTNode *root)
+void ast_print(const ASTNode *root)
 {
-    print_tree(root, 0);
+    if (root != NULL)
+        print_node(root, 0);
 }
 
 void ast_free(ASTNode *root)
 {
     if (root == NULL)
         return;
-
-    ast_free(root->child);
-    ast_free(root->next);
-
+    for (int i = 0; i < root->child_count; i++)
+        ast_free(root->children[i]);
+    free(root->children);
     free(root->value);
     free(root);
+}
+
+int format_specs(const char *fmt, char *kinds, int max)
+{
+    int n = 0;
+    for (const char *p = fmt; *p; p++) {
+        if (*p != '%')
+            continue;
+        p++;
+        if (*p == '%')
+            continue;
+        while (*p && strchr("-+ #0123456789.", *p)) p++;
+        while (*p && strchr("hlLzjt", *p)) p++;
+        char k;
+        switch (*p) {
+            case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': k = 'd'; break;
+            case 'c': k = 'c'; break;
+            case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': k = 'f'; break;
+            case 's': k = 's'; break;
+            default: return -1;
+        }
+        if (n < max)
+            kinds[n] = k;
+        n++;
+    }
+    return n;
 }

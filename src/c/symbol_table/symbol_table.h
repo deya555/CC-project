@@ -1,43 +1,41 @@
+#ifndef SYMBOL_TABLE_H
+#define SYMBOL_TABLE_H
 
-#ifndef C_SYMBOL_TABLE_H
-#define C_SYMBOL_TABLE_H
+#include "../ast/ast.h"
 
-#define MAX_SYMBOLS 100
-#define MAX_NAME_LENGTH 100
-#define MAX_TYPE_LENGTH 20
-#define MAX_SCOPES 50
+#define MAX_PARAMS 16
 
-typedef struct
-{
-    char name[MAX_NAME_LENGTH];
-    char type[MAX_TYPE_LENGTH];
-    int scope_level;
-    int is_initialized;
+typedef struct {
+    char *name;
+    DataType type;                 /* variable/element type, or function return type */
+    int is_array;
+    int array_size;                /* 0 for array parameters */
+    int is_param;                  /* array parameter: slot holds an address */
+    int is_function;
+    int defined;                   /* function has a body */
+    int param_count;
+    DataType param_types[MAX_PARAMS];
+    int param_is_array[MAX_PARAMS];
+    int slot;
+    int is_global;
+    int scope;                     /* 1 = global */
+    int line;
+    int active;                    /* 0 once its scope has been closed */
 } Symbol;
 
-typedef struct
-{
-    Symbol symbols[MAX_SYMBOLS];
-    int count;
-    int current_scope;
-    int scope_stack[MAX_SCOPES];
+typedef struct {
+    Symbol *items;                 /* every symbol ever declared (kept for printing) */
+    int count, capacity;
+    int scope;
 } SymbolTable;
 
-void symbol_table_init(SymbolTable *table);
-
-void symbol_table_enter_scope(SymbolTable *table);
-
-void symbol_table_exit_scope(SymbolTable *table);
-
-int symbol_table_add(
-    SymbolTable *table,
-    const char *name,
-    const char *type,
-    int is_initialized
-);
-
-Symbol *symbol_table_lookup(SymbolTable *table, const char *name);
-
-void symbol_table_print(SymbolTable *table);
+void symbol_table_init(SymbolTable *t);
+void symbol_table_free(SymbolTable *t);
+void symbol_table_enter_scope(SymbolTable *t);
+void symbol_table_exit_scope(SymbolTable *t);
+Symbol *symbol_table_insert(SymbolTable *t, const char *name, DataType type, int line); /* NULL if duplicate in this scope */
+Symbol *symbol_table_lookup(SymbolTable *t, const char *name);
+Symbol *symbol_table_find_inactive(SymbolTable *t, const char *name);   /* declared earlier, scope already closed */
+void symbol_table_print(const SymbolTable *t);
 
 #endif

@@ -1,451 +1,440 @@
-
 %{
+/* parser.y - bison grammar for the C subset. Builds an AST (see ast.h). */
 #include <stdio.h>
 #include <stdlib.h>
-#include "../ast/ast.h"
-#include "../semantic/semantic.h"
-#include "../symbol_table/symbol_table.h"
-#include "../tac/tac.h"
+#include <string.h>
+#include "ast.h"
 
 int yylex(void);
 void yyerror(const char *message);
+extern int yylineno;
 
 ASTNode *ast_root = NULL;
+int syntax_error_count = 0;
+
+static ASTNode *make(ASTNodeType t, const char *v, int line) { return ast_create(t, v, line); }
+
+static ASTNode *bin(const char *op, ASTNode *l, ASTNode *r, int line)
+{
+    ASTNode *n = make(AST_BINARY, op, line);
+    ast_add_child(n, l);
+    ast_add_child(n, r);
+    return n;
+}
+
+static ASTNode *un(const char *op, ASTNode *e, int line)
+{
+    ASTNode *n = make(AST_UNARY, op, line);
+    ast_add_child(n, e);
+    return n;
+}
+
+static int is_lvalue(const ASTNode *n)
+{
+    return n->type == AST_IDENTIFIER || n->type == AST_ARRAY_ACCESS;
+}
+
+static ASTNode *assign(const char *op, ASTNode *l, ASTNode *r, int line)
+{
+    ASTNode *n = make(AST_ASSIGN, op, line);
+    ast_add_child(n, l);
+    ast_add_child(n, r);
+    return n;
+}
+
+/* Moves the declarators of `list` into a new Declaration node that starts with the type. */
+static ASTNode *make_declaration(ASTNode *type, ASTNode *list, int line)
+{
+    ASTNode *d = make(AST_DECLARATION, "", line);
+    ast_add_child(d, type);
+    for (int i = 0; i < list->child_count; i++)
+        ast_add_child(d, list->children[i]);
+    list->child_count = 0;
+    ast_free(list);
+    return d;
+}
 %}
 
 %error-verbose
+%locations
 
 %union {
     char *text;
     struct ASTNode *node;
 }
 
-%token INT BOOL FLOAT_TYPE DOUBLE CHAR VOID
-%token SHORT LONG SIGNED UNSIGNED
-
-%token IF ELSE WHILE FOR DO
-%token SWITCH CASE DEFAULT BREAK CONTINUE RETURN
-
-%token PRINTF SCANF PRINT
+%token INT FLOAT_KW CHAR_KW BOOL_KW VOID
+%token IF ELSE WHILE FOR DO SWITCH CASE DEFAULT BREAK CONTINUE RETURN PRINT
 %token TRUE FALSE
+%token <text> IDENT INT_LIT FLOAT_LIT STRING_LIT
+%token EQ NE LE GE AND OR INC DEC
+%token PLUS_ASSIGN MINUS_ASSIGN STAR_ASSIGN SLASH_ASSIGN PERCENT_ASSIGN
+%token PLUS MINUS STAR SLASH PERCENT ASSIGN LT GT NOT AMP
+%token SEMI COMMA COLON LPAREN RPAREN LBRACE RBRACE LBRACKET RBRACKET
 
-%token <text> INTEGER_LITERAL FLOAT_LITERAL
-%token <text> STRING_LITERAL CHAR_LITERAL IDENTIFIER_TOKEN
+%type <node> translation_unit external function_definition
+%type <node> type_name type_specifier int_specifiers
+%type <node> params param_list param
+%type <node> block stmt_list statement
+%type <node> declaration declarator_list declarator init_list init_items
+%type <node> for_init for_cond for_update
+%type <node> switch_body case_label
+%type <node> expression expr arg_list arg_list_opt
 
-%token EQUAL NOT_EQUAL LESS_EQUAL GREATER_EQUAL
-%token LOGICAL_AND LOGICAL_OR
-%token INCREMENT DECREMENT
-%token PLUS_ASSIGN MINUS_ASSIGN MULTIPLY_ASSIGN DIVIDE_ASSIGN
-
-%token PLUS MINUS MULTIPLY DIVIDE MODULO
-%token ASSIGN LESS GREATER LOGICAL_NOT
-
-%token SEMICOLON COMMA
-%token LPAREN RPAREN LBRACE RBRACE
-%token LBRACKET RBRACKET
-
-%type <node> program statement_list statement
-%type <node> declaration declarator_list declarator
-%type <node> type_specifier assignment expression
-%type <node> expression_statement print_statement
-%type <node> input_statement print_arguments argument_list
-%type <node> if_statement while_statement block
-
-%left LOGICAL_OR
-%left LOGICAL_AND
-%left EQUAL NOT_EQUAL
-%left LESS GREATER LESS_EQUAL GREATER_EQUAL
+%right ASSIGN PLUS_ASSIGN MINUS_ASSIGN STAR_ASSIGN SLASH_ASSIGN PERCENT_ASSIGN
+%left OR
+%left AND
+%left EQ NE
+%left LT GT LE GE
 %left PLUS MINUS
-%left MULTIPLY DIVIDE MODULO
-%right LOGICAL_NOT
-%right UMINUS
+%left STAR SLASH PERCENT
+%right NOT UMINUS
+%left INC DEC
 
 %nonassoc LOWER_THAN_ELSE
 %nonassoc ELSE
 
 %%
 
-program:
-    statement_list
-    {
-        $$ = ast_create(AST_PROGRAM, "Program");
-
-        if ($1 != NULL)
-            ast_add_child($$, $1);
-
-        ast_root = $$;
-    }
+program
+    : translation_unit            { ast_root = $1; }
     ;
 
-statement_list:
-    /* empty */
-    {
-        $$ = NULL;
-    }
-    | statement_list statement
-    {
-        if ($1 == NULL)
-            $$ = ast_create(AST_BLOCK, "Statements");
-        else
-            $$ = $1;
-
-        ast_add_child($$, $2);
-    }
+translation_unit
+    : /* empty */                 { $$ = make(AST_PROGRAM, "Program", 1); }
+    | translation_unit external   { $$ = $1; ast_add_child($$, $2); }
     ;
 
-statement:
-      declaration          { $$ = $1; }
-    | assignment           { $$ = $1; }
-    | expression_statement { $$ = $1; }
-    | print_statement      { $$ = $1; }
-    | input_statement      { $$ = $1; }
-    | if_statement         { $$ = $1; }
-    | while_statement      { $$ = $1; }
-    | block                { $$ = $1; }
-    | RETURN expression SEMICOLON
+external
+    : function_definition
+    | declaration
+    | error SEMI                      { yyerrok; $$ = make(AST_EMPTY, "", @1.first_line); }
+    | error RBRACE                    { yyerrok; $$ = make(AST_EMPTY, "", @1.first_line); }
+    ;
+
+/* ---------- types ---------- */
+
+int_specifiers
+    : INT                         { $$ = make(AST_TYPE, "int", @1.first_line); $$->dtype = TY_INT; }
+    | int_specifiers INT          { $$ = $1; }
+    ;
+
+type_name
+    : int_specifiers
+    | FLOAT_KW                    { $$ = make(AST_TYPE, "float", @1.first_line); $$->dtype = TY_FLOAT; }
+    | CHAR_KW                     { $$ = make(AST_TYPE, "char", @1.first_line);  $$->dtype = TY_CHAR; }
+    | BOOL_KW                     { $$ = make(AST_TYPE, "bool", @1.first_line);  $$->dtype = TY_BOOL; }
+    ;
+
+type_specifier
+    : type_name
+    | VOID                        { $$ = make(AST_TYPE, "void", @1.first_line); $$->dtype = TY_VOID; }
+    ;
+
+/* ---------- functions ---------- */
+
+function_definition
+    : type_specifier IDENT LPAREN params RPAREN block
       {
-          $$ = ast_create(AST_RETURN, "return");
-          ast_add_child($$, $2);
+          $$ = make(AST_FUNCTION, $2, @2.first_line);
+          $$->dtype = $1->dtype;
+          ast_add_child($$, $1);
+          ast_add_child($$, $4);
+          ast_add_child($$, $6);
       }
-    | RETURN SEMICOLON
+    | type_specifier IDENT LPAREN params RPAREN SEMI
       {
-          $$ = ast_create(AST_RETURN, "return");
-      }
-    ;
-
-declaration:
-    type_specifier declarator_list SEMICOLON
-    {
-        $$ = ast_create(AST_DECLARATION, "Declaration");
-        ast_add_child($$, $1);
-        ast_add_child($$, $2);
-    }
-    ;
-
-declarator_list:
-    declarator
-    {
-        $$ = ast_create(AST_BLOCK, "Variables");
-        ast_add_child($$, $1);
-    }
-    | declarator_list COMMA declarator
-    {
-        $$ = $1;
-        ast_add_child($$, $3);
-    }
-    ;
-
-declarator:
-    IDENTIFIER_TOKEN
-    {
-        $$ = ast_create(AST_VARIABLE, $1);
-    }
-    | IDENTIFIER_TOKEN ASSIGN expression
-    {
-        $$ = ast_create(AST_VARIABLE, $1);
-        ast_add_child($$, $3);
-    }
-    ;
-
-type_specifier:
-      INT       { $$ = ast_create(AST_TYPE, "int"); }
-    | BOOL      { $$ = ast_create(AST_TYPE, "bool"); }
-    | FLOAT_TYPE { $$ = ast_create(AST_TYPE, "float"); }
-    | DOUBLE    { $$ = ast_create(AST_TYPE, "double"); }
-    | CHAR      { $$ = ast_create(AST_TYPE, "char"); }
-    | VOID      { $$ = ast_create(AST_TYPE, "void"); }
-    | SHORT     { $$ = ast_create(AST_TYPE, "short"); }
-    | LONG      { $$ = ast_create(AST_TYPE, "long"); }
-    | SIGNED    { $$ = ast_create(AST_TYPE, "signed"); }
-    | UNSIGNED  { $$ = ast_create(AST_TYPE, "unsigned"); }
-    ;
-
-assignment:
-      IDENTIFIER_TOKEN ASSIGN expression SEMICOLON
-      {
-          $$ = ast_create(AST_ASSIGNMENT, "=");
-          ast_add_child($$, ast_create(AST_IDENTIFIER, $1));
-          ast_add_child($$, $3);
-      }
-    | IDENTIFIER_TOKEN PLUS_ASSIGN expression SEMICOLON
-      {
-          $$ = ast_create(AST_ASSIGNMENT, "+=");
-          ast_add_child($$, ast_create(AST_IDENTIFIER, $1));
-          ast_add_child($$, $3);
-      }
-    | IDENTIFIER_TOKEN MINUS_ASSIGN expression SEMICOLON
-      {
-          $$ = ast_create(AST_ASSIGNMENT, "-=");
-          ast_add_child($$, ast_create(AST_IDENTIFIER, $1));
-          ast_add_child($$, $3);
-      }
-    | IDENTIFIER_TOKEN MULTIPLY_ASSIGN expression SEMICOLON
-      {
-          $$ = ast_create(AST_ASSIGNMENT, "*=");
-          ast_add_child($$, ast_create(AST_IDENTIFIER, $1));
-          ast_add_child($$, $3);
-      }
-    | IDENTIFIER_TOKEN DIVIDE_ASSIGN expression SEMICOLON
-      {
-          $$ = ast_create(AST_ASSIGNMENT, "/=");
-          ast_add_child($$, ast_create(AST_IDENTIFIER, $1));
-          ast_add_child($$, $3);
-      }
-    ;
-
-expression_statement:
-    expression SEMICOLON
-    {
-        $$ = ast_create(AST_EXPRESSION_STATEMENT, "Expression");
-        ast_add_child($$, $1);
-    }
-    ;
-
-print_statement:
-      PRINT expression SEMICOLON
-      {
-          $$ = ast_create(AST_PRINT, "print");
-          ast_add_child($$, $2);
-      }
-    | PRINTF LPAREN STRING_LITERAL print_arguments RPAREN SEMICOLON
-      {
-          $$ = ast_create(AST_PRINT, "printf");
-          ast_add_child($$, ast_create(AST_STRING, $3));
+          $$ = make(AST_FUNCTION, $2, @2.first_line);     /* prototype: no body */
+          $$->dtype = $1->dtype;
+          ast_add_child($$, $1);
           ast_add_child($$, $4);
       }
     ;
 
-print_arguments:
-    /* empty */
-    {
-        $$ = ast_create(AST_BLOCK, "Arguments");
-    }
-    | COMMA argument_list
-    {
-        $$ = $2;
-    }
+params
+    : /* empty */                 { $$ = make(AST_BLOCK, "Parameters", @$.first_line); }
+    | VOID                        { $$ = make(AST_BLOCK, "Parameters", @1.first_line); }
+    | param_list
     ;
 
-input_statement:
-    SCANF LPAREN STRING_LITERAL COMMA argument_list RPAREN SEMICOLON
-    {
-        $$ = ast_create(AST_PRINT, "scanf");
-        ast_add_child($$, ast_create(AST_STRING, $3));
-        ast_add_child($$, $5);
-    }
+param_list
+    : param                       { $$ = make(AST_BLOCK, "Parameters", @1.first_line); ast_add_child($$, $1); }
+    | param_list COMMA param      { $$ = $1; ast_add_child($$, $3); }
     ;
 
-argument_list:
-    expression
-    {
-        $$ = ast_create(AST_BLOCK, "Arguments");
-        ast_add_child($$, $1);
-    }
-    | argument_list COMMA expression
-    {
-        $$ = $1;
-        ast_add_child($$, $3);
-    }
+param
+    : type_specifier IDENT
+      {
+          $$ = make(AST_PARAM, $2, @2.first_line);
+          $$->dtype = $1->dtype;
+          ast_add_child($$, $1);
+      }
+    | type_specifier IDENT LBRACKET RBRACKET
+      {
+          $$ = make(AST_PARAM, $2, @2.first_line);
+          $$->dtype = $1->dtype;
+          $$->is_array = 1;
+          ast_add_child($$, $1);
+      }
     ;
 
-if_statement:
-    IF LPAREN expression RPAREN statement %prec LOWER_THAN_ELSE
-    {
-        $$ = ast_create(AST_IF, "if");
-        ast_add_child($$, $3);
-        ast_add_child($$, $5);
-    }
+/* ---------- declarations ---------- */
+
+declaration
+    : type_specifier declarator_list SEMI
+      { $$ = make_declaration($1, $2, @1.first_line); }
+    ;
+
+declarator_list
+    : declarator                      { $$ = make(AST_BLOCK, "Declarators", @1.first_line); ast_add_child($$, $1); }
+    | declarator_list COMMA declarator { $$ = $1; ast_add_child($$, $3); }
+    ;
+
+declarator
+    : IDENT
+      { $$ = make(AST_VARIABLE, $1, @1.first_line); }
+    | IDENT ASSIGN expr
+      { $$ = make(AST_VARIABLE, $1, @1.first_line); ast_add_child($$, $3); }
+    | IDENT LBRACKET INT_LIT RBRACKET
+      { $$ = make(AST_ARRAY_DECL, $1, @1.first_line); $$->aux = atoi($3); }
+    | IDENT LBRACKET INT_LIT RBRACKET ASSIGN init_list
+      { $$ = make(AST_ARRAY_DECL, $1, @1.first_line); $$->aux = atoi($3); ast_add_child($$, $6); }
+    | IDENT LBRACKET RBRACKET ASSIGN init_list
+      { $$ = make(AST_ARRAY_DECL, $1, @1.first_line); $$->aux = 0; ast_add_child($$, $5); }
+    ;
+
+init_list
+    : LBRACE init_items RBRACE        { $$ = $2; }
+    | LBRACE init_items COMMA RBRACE  { $$ = $2; }
+    ;
+
+init_items
+    : expr                            { $$ = make(AST_INIT_LIST, "", @1.first_line); ast_add_child($$, $1); }
+    | init_items COMMA expr           { $$ = $1; ast_add_child($$, $3); }
+    ;
+
+/* ---------- statements ---------- */
+
+block
+    : LBRACE stmt_list RBRACE         { $$ = $2; }
+    ;
+
+stmt_list
+    : /* empty */                     { $$ = make(AST_BLOCK, "Block", @$.first_line); }
+    | stmt_list statement             { $$ = $1; ast_add_child($$, $2); }
+    ;
+
+statement
+    : block
+    | declaration
+    | expression SEMI                 { $$ = make(AST_EXPR_STMT, "", @1.first_line); ast_add_child($$, $1); }
+    | SEMI                            { $$ = make(AST_EMPTY, "", @1.first_line); }
+    | PRINT expression SEMI           { $$ = make(AST_PRINT, "print", @1.first_line); ast_add_child($$, $2); }
+    | IF LPAREN expression RPAREN statement %prec LOWER_THAN_ELSE
+      {
+          $$ = make(AST_IF, "if", @1.first_line);
+          ast_add_child($$, $3);
+          ast_add_child($$, $5);
+      }
     | IF LPAREN expression RPAREN statement ELSE statement
-    {
-        $$ = ast_create(AST_IF, "if-else");
-        ast_add_child($$, $3);
-        ast_add_child($$, $5);
-        ast_add_child($$, $7);
-    }
-    ;
-
-while_statement:
-    WHILE LPAREN expression RPAREN statement
-    {
-        $$ = ast_create(AST_WHILE, "while");
-        ast_add_child($$, $3);
-        ast_add_child($$, $5);
-    }
-    ;
-
-block:
-    LBRACE statement_list RBRACE
-    {
-        $$ = ast_create(AST_BLOCK, "Block");
-
-        if ($2 != NULL)
-            ast_add_child($$, $2);
-    }
-    ;
-
-expression:
-      INTEGER_LITERAL
-      { $$ = ast_create(AST_INTEGER, $1); }
-    | FLOAT_LITERAL
-      { $$ = ast_create(AST_FLOAT, $1); }
-    | STRING_LITERAL
-      { $$ = ast_create(AST_STRING, $1); }
-    | CHAR_LITERAL
-      { $$ = ast_create(AST_CHAR, $1); }
-    | TRUE
-  { $$ = ast_create(AST_BOOLEAN, "true"); }
-| FALSE
-  { $$ = ast_create(AST_BOOLEAN, "false"); }
-    | IDENTIFIER_TOKEN
-      { $$ = ast_create(AST_IDENTIFIER, $1); }
-    | LPAREN expression RPAREN
-      { $$ = $2; }
-    | expression PLUS expression
       {
-          $$ = ast_create(AST_BINARY_EXPR, "+");
-          ast_add_child($$, $1);
+          $$ = make(AST_IF, "if-else", @1.first_line);
           ast_add_child($$, $3);
+          ast_add_child($$, $5);
+          ast_add_child($$, $7);
       }
-    | expression MINUS expression
+    | WHILE LPAREN expression RPAREN statement
       {
-          $$ = ast_create(AST_BINARY_EXPR, "-");
-          ast_add_child($$, $1);
+          $$ = make(AST_WHILE, "while", @1.first_line);
           ast_add_child($$, $3);
+          ast_add_child($$, $5);
       }
-    | expression MULTIPLY expression
+    | DO statement WHILE LPAREN expression RPAREN SEMI
       {
-          $$ = ast_create(AST_BINARY_EXPR, "*");
-          ast_add_child($$, $1);
-          ast_add_child($$, $3);
-      }
-    | expression DIVIDE expression
-      {
-          $$ = ast_create(AST_BINARY_EXPR, "/");
-          ast_add_child($$, $1);
-          ast_add_child($$, $3);
-      }
-    | expression MODULO expression
-      {
-          $$ = ast_create(AST_BINARY_EXPR, "%");
-          ast_add_child($$, $1);
-          ast_add_child($$, $3);
-      }
-    | expression LESS expression
-      {
-          $$ = ast_create(AST_BINARY_EXPR, "<");
-          ast_add_child($$, $1);
-          ast_add_child($$, $3);
-      }
-    | expression GREATER expression
-      {
-          $$ = ast_create(AST_BINARY_EXPR, ">");
-          ast_add_child($$, $1);
-          ast_add_child($$, $3);
-      }
-    | expression LESS_EQUAL expression
-      {
-          $$ = ast_create(AST_BINARY_EXPR, "<=");
-          ast_add_child($$, $1);
-          ast_add_child($$, $3);
-      }
-    | expression GREATER_EQUAL expression
-      {
-          $$ = ast_create(AST_BINARY_EXPR, ">=");
-          ast_add_child($$, $1);
-          ast_add_child($$, $3);
-      }
-    | expression EQUAL expression
-      {
-          $$ = ast_create(AST_BINARY_EXPR, "==");
-          ast_add_child($$, $1);
-          ast_add_child($$, $3);
-      }
-    | expression NOT_EQUAL expression
-      {
-          $$ = ast_create(AST_BINARY_EXPR, "!=");
-          ast_add_child($$, $1);
-          ast_add_child($$, $3);
-      }
-    | expression LOGICAL_AND expression
-      {
-          $$ = ast_create(AST_BINARY_EXPR, "&&");
-          ast_add_child($$, $1);
-          ast_add_child($$, $3);
-      }
-    | expression LOGICAL_OR expression
-      {
-          $$ = ast_create(AST_BINARY_EXPR, "||");
-          ast_add_child($$, $1);
-          ast_add_child($$, $3);
-      }
-    | LOGICAL_NOT expression
-      {
-          $$ = ast_create(AST_UNARY_EXPR, "!");
+          $$ = make(AST_DO_WHILE, "do-while", @1.first_line);
           ast_add_child($$, $2);
+          ast_add_child($$, $5);
       }
-    | MINUS expression %prec UMINUS
+    | FOR LPAREN for_init for_cond SEMI for_update RPAREN statement
       {
-          $$ = ast_create(AST_UNARY_EXPR, "-");
-          ast_add_child($$, $2);
+          $$ = make(AST_FOR, "for", @1.first_line);
+          ast_add_child($$, $3);
+          ast_add_child($$, $4);
+          ast_add_child($$, $6);
+          ast_add_child($$, $8);
       }
-    | IDENTIFIER_TOKEN INCREMENT
+    | SWITCH LPAREN expression RPAREN LBRACE switch_body RBRACE
       {
-          $$ = ast_create(AST_UNARY_EXPR, "++");
-          ast_add_child($$, ast_create(AST_IDENTIFIER, $1));
+          $$ = make(AST_SWITCH, "switch", @1.first_line);
+          ast_add_child($$, $3);
+          for (int i = 0; i < $6->child_count; i++)
+              ast_add_child($$, $6->children[i]);
+          $6->child_count = 0;
+          ast_free($6);
       }
-    | IDENTIFIER_TOKEN DECREMENT
+    | BREAK SEMI                      { $$ = make(AST_BREAK, "break", @1.first_line); }
+    | CONTINUE SEMI                   { $$ = make(AST_CONTINUE, "continue", @1.first_line); }
+    | RETURN SEMI                     { $$ = make(AST_RETURN, "return", @1.first_line); }
+    | RETURN expression SEMI          { $$ = make(AST_RETURN, "return", @1.first_line); ast_add_child($$, $2); }
+    | error SEMI                      { yyerrok; $$ = make(AST_EMPTY, "", @1.first_line); }   /* recover at the next ';' */
+    ;
+
+for_init
+    : SEMI                            { $$ = make(AST_EMPTY, "", @1.first_line); }
+    | declaration
+    | expression SEMI                 { $$ = make(AST_EXPR_STMT, "", @1.first_line); ast_add_child($$, $1); }
+    ;
+
+for_cond
+    : /* empty */                     { $$ = make(AST_INTEGER, "1", @$.first_line); $$->aux = 1; }   /* for(;;) means true */
+    | expression
+    ;
+
+for_update
+    : /* empty */                     { $$ = make(AST_EMPTY, "", @$.first_line); }
+    | expression
+    ;
+
+switch_body
+    : /* empty */                     { $$ = make(AST_BLOCK, "Cases", @$.first_line); }
+    | switch_body case_label          { $$ = $1; ast_add_child($$, $2); }
+    | switch_body statement
       {
-          $$ = ast_create(AST_UNARY_EXPR, "--");
-          ast_add_child($$, ast_create(AST_IDENTIFIER, $1));
+          if ($1->child_count == 0) {
+              yyerror("statement before the first case label");
+              YYERROR;
+          }
+          $$ = $1;
+          ast_add_child($$->children[$$->child_count - 1], $2);
       }
+    ;
+
+case_label
+    : CASE INT_LIT COLON              { $$ = make(AST_CASE, $2, @1.first_line); }
+    | CASE MINUS INT_LIT COLON
+      {
+          char buf[40];
+          snprintf(buf, sizeof buf, "-%s", $3);
+          $$ = make(AST_CASE, buf, @1.first_line);
+      }
+    | DEFAULT COLON                   { $$ = make(AST_DEFAULT, "default", @1.first_line); }
+    ;
+
+/* ---------- expressions ---------- */
+
+expression
+    : expr
+    | expression COMMA expr           { $$ = bin(",", $1, $3, @2.first_line); }
+    ;
+
+expr
+    : INT_LIT                         { $$ = make(AST_INTEGER, $1, @1.first_line); }
+    | FLOAT_LIT                       { $$ = make(AST_FLOAT, $1, @1.first_line); }
+    | STRING_LIT                      { $$ = make(AST_STRING, $1, @1.first_line); }
+    | TRUE                            { $$ = make(AST_INTEGER, "1", @1.first_line); $$->aux = 1; }
+    | FALSE                           { $$ = make(AST_INTEGER, "0", @1.first_line); $$->aux = 1; }
+    | IDENT                           { $$ = make(AST_IDENTIFIER, $1, @1.first_line); }
+    | IDENT LBRACKET expression RBRACKET
+      { $$ = make(AST_ARRAY_ACCESS, $1, @1.first_line); ast_add_child($$, $3); }
+    | IDENT LPAREN arg_list_opt RPAREN
+      {
+          $$ = make(AST_CALL, $1, @1.first_line);
+          for (int i = 0; i < $3->child_count; i++)
+              ast_add_child($$, $3->children[i]);
+          $3->child_count = 0;
+          ast_free($3);
+      }
+    | LPAREN expression RPAREN        { $$ = $2; }
+    | LPAREN type_name RPAREN expr %prec UMINUS
+      {
+          $$ = make(AST_CAST, $2->value, @1.first_line);
+          $$->dtype = $2->dtype;
+          ast_add_child($$, $4);
+          ast_free($2);
+      }
+    | expr PLUS expr                  { $$ = bin("+",  $1, $3, @2.first_line); }
+    | expr MINUS expr                 { $$ = bin("-",  $1, $3, @2.first_line); }
+    | expr STAR expr                  { $$ = bin("*",  $1, $3, @2.first_line); }
+    | expr SLASH expr                 { $$ = bin("/",  $1, $3, @2.first_line); }
+    | expr PERCENT expr               { $$ = bin("%",  $1, $3, @2.first_line); }
+    | expr LT expr                    { $$ = bin("<",  $1, $3, @2.first_line); }
+    | expr GT expr                    { $$ = bin(">",  $1, $3, @2.first_line); }
+    | expr LE expr                    { $$ = bin("<=", $1, $3, @2.first_line); }
+    | expr GE expr                    { $$ = bin(">=", $1, $3, @2.first_line); }
+    | expr EQ expr                    { $$ = bin("==", $1, $3, @2.first_line); }
+    | expr NE expr                    { $$ = bin("!=", $1, $3, @2.first_line); }
+    | expr AND expr                   { $$ = bin("&&", $1, $3, @2.first_line); }
+    | expr OR expr                    { $$ = bin("||", $1, $3, @2.first_line); }
+    | NOT expr                        { $$ = un("!", $2, @1.first_line); }
+    | MINUS expr %prec UMINUS         { $$ = un("-", $2, @1.first_line); }
+    | PLUS expr %prec UMINUS          { $$ = un("+", $2, @1.first_line); }
+    | AMP expr %prec UMINUS           { $$ = un("&", $2, @1.first_line); }
+    | INC expr %prec UMINUS
+      {
+          if (!is_lvalue($2)) { yyerror("operand of ++ must be a variable or array element"); YYERROR; }
+          $$ = un("pre++", $2, @1.first_line);
+      }
+    | DEC expr %prec UMINUS
+      {
+          if (!is_lvalue($2)) { yyerror("operand of -- must be a variable or array element"); YYERROR; }
+          $$ = un("pre--", $2, @1.first_line);
+      }
+    | expr INC
+      {
+          if (!is_lvalue($1)) { yyerror("operand of ++ must be a variable or array element"); YYERROR; }
+          $$ = un("post++", $1, @2.first_line);
+      }
+    | expr DEC
+      {
+          if (!is_lvalue($1)) { yyerror("operand of -- must be a variable or array element"); YYERROR; }
+          $$ = un("post--", $1, @2.first_line);
+      }
+    | expr ASSIGN expr
+      {
+          if (!is_lvalue($1)) { yyerror("left side of '=' must be a variable or array element"); YYERROR; }
+          $$ = assign("=", $1, $3, @2.first_line);
+      }
+    | expr PLUS_ASSIGN expr
+      {
+          if (!is_lvalue($1)) { yyerror("left side of '+=' must be a variable or array element"); YYERROR; }
+          $$ = assign("+=", $1, $3, @2.first_line);
+      }
+    | expr MINUS_ASSIGN expr
+      {
+          if (!is_lvalue($1)) { yyerror("left side of '-=' must be a variable or array element"); YYERROR; }
+          $$ = assign("-=", $1, $3, @2.first_line);
+      }
+    | expr STAR_ASSIGN expr
+      {
+          if (!is_lvalue($1)) { yyerror("left side of '*=' must be a variable or array element"); YYERROR; }
+          $$ = assign("*=", $1, $3, @2.first_line);
+      }
+    | expr SLASH_ASSIGN expr
+      {
+          if (!is_lvalue($1)) { yyerror("left side of '/=' must be a variable or array element"); YYERROR; }
+          $$ = assign("/=", $1, $3, @2.first_line);
+      }
+    | expr PERCENT_ASSIGN expr
+      {
+          if (!is_lvalue($1)) { yyerror("left side of '%=' must be a variable or array element"); YYERROR; }
+          $$ = assign("%=", $1, $3, @2.first_line);
+      }
+    ;
+
+arg_list_opt
+    : /* empty */                     { $$ = make(AST_BLOCK, "Arguments", @$.first_line); }
+    | arg_list
+    ;
+
+arg_list
+    : expr                            { $$ = make(AST_BLOCK, "Arguments", @1.first_line); ast_add_child($$, $1); }
+    | arg_list COMMA expr             { $$ = $1; ast_add_child($$, $3); }
     ;
 
 %%
 
 void yyerror(const char *message)
 {
-    fprintf(stderr, "Syntax Error: %s\n", message);
-}
-
-
-int main(void)
-{
-    printf("C Compiler Parser Started\n");
-
-    if (yyparse() == 0)
-    {
-        printf("\nSyntax Analysis Successful!\n");
-
-        printf("\n========== ABSTRACT SYNTAX TREE ==========\n");
-        ast_print(ast_root);
-
-        SymbolTable table;
-
-    printf("\nStarting Semantic Analysis...\n");
-
-semantic_analyze(ast_root, &table);
-
-symbol_table_print(&table);
-
-if (semantic_error_count == 0)
-{
-    printf("\nStarting TAC Generation...\n");
-
-    tac_generate(ast_root);
-    tac_print();
-    tac_free();
-}
-else
-{
-    printf("\nTAC Generation Skipped Due to Semantic Errors.\n");
-}
-
-        ast_free(ast_root);
-    }
-    else
-    {
-        printf("\nSyntax Analysis Failed!\n");
-    }
-
-    return 0;
+    syntax_error_count++;
+    fprintf(stderr, "Syntax error at line %d: %s\n", yylineno, message);
 }

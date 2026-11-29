@@ -1,74 +1,21 @@
+#ifndef LEXER_H
+#define LEXER_H
 
-#ifndef C_LEXER_H
-#define C_LEXER_H
+#include <stdio.h>
 
-typedef enum {
-    INT = 256,
-    FLOAT_TYPE,
-    DOUBLE,
-    CHAR,
-    VOID,
-    SHORT,
-    LONG,
-    SIGNED,
-    UNSIGNED,
+extern FILE *yyin;
+extern int yylineno;
+int yylex(void);
+void yyrestart(FILE *input);
+int yylex_destroy(void);
 
-    IF,
-    ELSE,
-    WHILE,
-    FOR,
-    DO,
-    SWITCH,
-    CASE,
-    DEFAULT,
-    BREAK,
-    CONTINUE,
-    RETURN,
+extern int lexical_error_count;
 
-    PRINTF,
-    SCANF,
-
-    TRUE,
-    FALSE,
-
-    INTEGER_LITERAL,
-    FLOAT_LITERAL,
-    STRING_LITERAL,
-    CHAR_LITERAL,
-    IDENTIFIER_TOKEN,
-
-    EQUAL,
-    NOT_EQUAL,
-    LESS_EQUAL,
-    GREATER_EQUAL,
-    LOGICAL_AND,
-    LOGICAL_OR,
-    INCREMENT,
-    DECREMENT,
-    PLUS_ASSIGN,
-    MINUS_ASSIGN,
-    MULTIPLY_ASSIGN,
-    DIVIDE_ASSIGN,
-
-    PLUS,
-    MINUS,
-    MULTIPLY,
-    DIVIDE,
-    MODULO,
-    ASSIGN,
-    LESS,
-    GREATER,
-    LOGICAL_NOT,
-
-    SEMICOLON,
-    COMMA,
-    LPAREN,
-    RPAREN,
-    LBRACE,
-    RBRACE,
-    LBRACKET,
-    RBRACKET
-
-} TokenType;
+/* Pass 1: scan the whole file once, recording every token for display. */
+void lexer_begin_log(void);
+/* Pass 2: rewind position counters before the parser runs (errors already reported). */
+void lexer_begin_parse(void);
+void lexer_print_log(void);
+void lexer_free(void);          /* frees the token log and all lexeme strings */
 
 #endif
