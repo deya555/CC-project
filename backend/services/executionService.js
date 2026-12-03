@@ -188,12 +188,12 @@ async function executeCode(language, code, input = "") {
       const projectRoot = path.resolve(__dirname, "../..");
 
       const javaCompiler = path.join(
-        projectRoot,
-        "src",
-        "java_compiler",
-        "java_compiler_cli.exe"
-      );
-
+    projectRoot,
+    "src",
+    "java",
+    "build",
+    "compiler.exe"
+);
       const source = path.join(workDir, "Main.java");
 
       await fs.writeFile(source, code, "utf8");
